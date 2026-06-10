@@ -195,6 +195,7 @@ void transpose_pad_permute_cuda(
                 torch::Tensor output,
                 int tensor_layout)
 {
+  SPARGE_CUDA_GUARD(input);
   CHECK_CUDA(input);
   CHECK_CUDA(output);
 
@@ -255,7 +256,7 @@ void transpose_pad_permute_cuda(
 
       dim3 block(CTA_SIZE * (HEAD_DIM / 8));
 
-      TransposePadPermuteKernel<HEAD_DIM, CTA_SIZE, true, c_type><<<grid, block>>>(
+      TransposePadPermuteKernel<HEAD_DIM, CTA_SIZE, true, c_type><<<grid, block, 0, sparge_current_cuda_stream()>>>(
         reinterpret_cast<c_type*>(input.data_ptr()),
         reinterpret_cast<c_type*>(output.data_ptr()),
         num_tokens,
@@ -274,6 +275,7 @@ void scale_fuse_quant_cuda(
                 float scale_max,
                 int tensor_layout)
 {
+  SPARGE_CUDA_GUARD(input);
   CHECK_CUDA(input);
   CHECK_CUDA(output);
   CHECK_CUDA(scale);
@@ -328,7 +330,7 @@ void scale_fuse_quant_cuda(
   auto input_dtype = input.scalar_type();
 
   DISPATCH_PYTORCH_DTYPE_TO_CTYPE_FP16(input_dtype, c_type, {
-    MeanScaleKernel<128, false, c_type><<<grid, block>>>(
+    MeanScaleKernel<128, false, c_type><<<grid, block, 0, sparge_current_cuda_stream()>>>(
       reinterpret_cast<c_type*>(input.data_ptr()),
       reinterpret_cast<int8_t*>(output.data_ptr()),
       nullptr,
