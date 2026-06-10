@@ -20,6 +20,7 @@
 #include <cuda_fp8.h>
 #include <cassert>
 
+#include "../pytorch_extensions_utils.cuh"
 #include "../wgmma.cuh"
 #include "../math.cuh"
 #include "attn_utils.cuh"
@@ -805,7 +806,7 @@ void SpargeAttentionSM90Dispatched(
       cudaFuncAttributeMaxDynamicSharedMemorySize, sMemSize);
   
   dim3 grid(div_ceil(qo_len, CTA_Q), num_qo_heads, batch_size);
-  kernel<<<grid, NUM_THREADS, sMemSize>>>(
+  kernel<<<grid, NUM_THREADS, sMemSize, sparge_current_cuda_stream()>>>(
     tma_map_Q,
     tma_map_K,
     tma_map_V,

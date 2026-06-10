@@ -18,6 +18,7 @@
 #include <cuda_fp16.h>
 #include <cuda_pipeline_primitives.h>
 
+#include "../pytorch_extensions_utils.cuh"
 #include "../cp_async.cuh"
 #include "../mma.cuh"
 #include "../permuted_smem.cuh"
@@ -695,7 +696,7 @@ void SpargeAttentionSM80Dispatched(
   dim3 grid(div_ceil(qo_len, CTA_Q), num_qo_heads, batch_size);
   dim3 block(32, (CTA_Q / WARP_Q) * (CTA_K / WARP_K));
 
-  kernel_func<<<grid, block, smem_max>>>(
+  kernel_func<<<grid, block, smem_max, sparge_current_cuda_stream()>>>(
     Q, 
     K,
     V,

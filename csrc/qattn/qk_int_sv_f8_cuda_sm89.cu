@@ -31,6 +31,7 @@ void qk_int8_sv_f8_accum_f32_block_sparse_attn_inst_buf_fuse_v_scale(torch::Tens
                     int qk_quant_gran,
                     float sm_scale)
 {
+  SPARGE_CUDA_GUARD(query);
   CHECK_CUDA(query);
   CHECK_CUDA(key);
   CHECK_CUDA(value);
@@ -210,6 +211,7 @@ torch::Tensor qk_int8_sv_f8_accum_f32_block_sparse_attn_inst_buf_fuse_v_scale_wi
                     float sm_scale,
                     int return_pv_count)
 {
+  SPARGE_CUDA_GUARD(query);
   CHECK_CUDA(query);
   CHECK_CUDA(key);
   CHECK_CUDA(value);
@@ -405,6 +407,7 @@ torch::Tensor qk_int8_sv_f8_accum_f16_block_sparse_attn_inst_buf_fuse_v_scale_wi
                     float sm_scale,
                     int return_pv_count)
 {
+  SPARGE_CUDA_GUARD(query);
   CHECK_CUDA(query);
   CHECK_CUDA(key);
   CHECK_CUDA(value);
