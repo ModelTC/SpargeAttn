@@ -25,9 +25,6 @@ from setuptools import setup, find_packages
 import torch
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension, CUDA_HOME
 
-HAS_SM90 = False
-SAGE2PP_ENABLED = True
-
 def run_instantiations(src_dir: str):
     base_path = Path(src_dir)
     py_files = [
@@ -145,26 +142,22 @@ if nvcc_cuda_version < Version("12.4"):
     if any(cc.startswith("9.0") for cc in compute_capabilities):
         raise RuntimeError(
             "CUDA 12.4 or higher is required for compute capability 9.0.")
-if nvcc_cuda_version < Version("12.8"):
-    warnings.warn("CUDA 12.8 or higher is required for Sage2++")
-    SAGE2PP_ENABLED = False
+targets = {cc.split("+")[0] for cc in compute_capabilities}
+if "12.0" in targets and nvcc_cuda_version < Version("12.8"):
+    raise RuntimeError("CUDA 12.8 or higher is required for compute capability 12.0.")
 
-# Add target compute capabilities to NVCC flags.
-for capability in compute_capabilities:
-    num = capability.replace(".", "")
-    if num == '90':
-        num = '90a'
-        HAS_SM90 = True
-        CXX_FLAGS += ["-DHAS_SM90"]
-    if num == '80' or num == '86' or num == '87':
-        SAGE2PP_ENABLED = False
-    
-    NVCC_FLAGS += ["-gencode", f"arch=compute_{num},code=sm_{num}"]
-    if capability.endswith("+PTX"):
-        NVCC_FLAGS += ["-gencode", f"arch=compute_{num},code=compute_{num}"]
-
-if SAGE2PP_ENABLED:
+# Bind all paths needed by this wheel. Runtime dispatch selects the GPU's kernel.
+HAS_SM90 = "9.0" in targets
+if HAS_SM90:
+    CXX_FLAGS += ["-DHAS_SM90"]
+if nvcc_cuda_version >= Version("12.8") and targets.intersection({"8.9", "12.0"}):
     CXX_FLAGS += ["-DSAGE2PP_ENABLED"]
+
+for capability in sorted(targets):
+    num = "90a" if capability == "9.0" else capability.replace(".", "")
+    NVCC_FLAGS += ["-gencode", f"arch=compute_{num},code=sm_{num}"]
+    if f"{capability}+PTX" in compute_capabilities:
+        NVCC_FLAGS += ["-gencode", f"arch=compute_{num},code=compute_{num}"]
 
 ext_modules = []
 

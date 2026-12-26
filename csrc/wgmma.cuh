@@ -19,7 +19,8 @@
 #include <assert.h>
 
 namespace wgmma{
-#if (!defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 900))
+// Only the SM90a target can issue Hopper WGMMA instructions, including in fatbins.
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == 900
 #define SM90_ENABLED
 #endif
 

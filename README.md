@@ -71,6 +71,15 @@ pip install ninja   # for parallel compilation
 python setup.py install   # or pip install -e .
 ```
 
+To build one wheel for Ampere, Ada, Hopper and RTX 50-series GPUs, use CUDA 12.8 or later:
+
+```bash
+TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0;12.0" \
+    pip wheel --no-build-isolation --no-deps .
+```
+
+The build maps `9.0` to `sm_90a` for Hopper WGMMA. At runtime, Ampere uses FP16 values, Hopper uses the SM90 kernel, and Ada and SM120 use SageAttention2++.
+
 
 ## Available API
 - `spas_sage2_attn_meansim_topk_cuda`: SpargeAttn based on [SageAttention2](https://github.com/thu-ml/SageAttention) that **we recommend using.**

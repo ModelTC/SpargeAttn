@@ -26,10 +26,6 @@
 #include "attn_utils.cuh"
 #include <assert.h>
 
-#if (!defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 900))
-#define SM90_ENABLED
-#endif
-
 #if defined(__CUDA_ARCH__)
 #define RUNTIME_ASSERT(x) __brkpt()
 #else
