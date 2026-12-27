@@ -15,12 +15,14 @@
  */
 
 #pragma once
+#include <algorithm>
+#include <cstdint>
 #include <cuda.h>
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
 #include <cassert>
 
-#include "../pytorch_extensions_utils.cuh"
+#include "../cuda_stream.cuh"
 #include "../wgmma.cuh"
 #include "../math.cuh"
 #include "attn_utils.cuh"

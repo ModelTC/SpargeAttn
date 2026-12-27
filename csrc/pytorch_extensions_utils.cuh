@@ -22,12 +22,10 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "cuda_stream.cuh"
+
 #define SPARGE_CUDA_GUARD(tensor) \
   const at::cuda::OptionalCUDAGuard device_guard((tensor).device())
-
-inline cudaStream_t sparge_current_cuda_stream() {
-  return at::cuda::getCurrentCUDAStream().stream();
-}
 
 #define div_ceil(M, N) (((M) + (N)-1) / (N))
 

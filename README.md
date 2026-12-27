@@ -78,7 +78,15 @@ TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0;12.0" \
     pip wheel --no-build-isolation --no-deps .
 ```
 
-The build maps `9.0` to `sm_90a` for Hopper WGMMA. At runtime, Ampere uses FP16 values, Hopper uses the SM90 kernel, and Ada and SM120 use SageAttention2++.
+Select the target GPUs with `TORCH_CUDA_ARCH_LIST`. The build compiles each kernel family only for the requested GPUs that use it.
+With Ninja installed, all families share one build queue. Set `MAX_JOBS` to cap the total number of parallel compile jobs.
+PyTorch selects the C++ standard for both C++ and CUDA sources.
+
+| Source family | Build targets |
+| --- | --- |
+| `sm80` (FP16 values) and fused helpers | All requested GPUs. Both SageAttention 1 APIs use the FP16 kernel. |
+| `sm89` (FP8 values) | Ada and SM120 |
+| `sm90` (WGMMA) | Hopper only. The build maps `9.0` to `sm_90a`. |
 
 
 ## Available API

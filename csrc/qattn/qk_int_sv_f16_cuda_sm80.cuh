@@ -15,10 +15,12 @@
  */
 
 #pragma once
+#include <algorithm>
+#include <cstdint>
 #include <cuda_fp16.h>
 #include <cuda_pipeline_primitives.h>
 
-#include "../pytorch_extensions_utils.cuh"
+#include "../cuda_stream.cuh"
 #include "../cp_async.cuh"
 #include "../mma.cuh"
 #include "../permuted_smem.cuh"

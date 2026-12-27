@@ -15,44 +15,37 @@ limitations under the License.
 """
 
 import os
-from pathlib import Path
+import runpy
 import subprocess
-from packaging.version import parse, Version
-from typing import List, Set
 import warnings
+from contextlib import contextmanager
+from copy import copy
+from pathlib import Path
+from typing import List, Set
 
-from setuptools import setup, find_packages
 import torch
+from packaging.version import Version, parse
+from setuptools import find_packages, setup
+from torch.utils import cpp_extension
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension, CUDA_HOME
 
-def run_instantiations(src_dir: str):
-    base_path = Path(src_dir)
-    py_files = [
-        path for path in base_path.rglob('*.py')
-        if path.is_file()
-    ]
 
-    for py_file in py_files:
-        print(f"Running: {py_file}")
-        os.system(f"python {py_file}")
-
-def get_instantiations(src_dir: str):
-    # get all .cu files under src_dir
-    base_path = Path(src_dir)
+def attention_sources(family: str, dtype: str) -> List[str]:
+    directory = Path("csrc/qattn") / f"instantiations_{family}"
+    filenames = runpy.run_path(str(directory / "autogen.py"))["filenames"]
     return [
-        os.path.join(src_dir, str(path.relative_to(base_path)))
-        for path in base_path.rglob('*')
-        if path.is_file() and path.suffix == ".cu"
+        f"csrc/qattn/qk_int_sv_{dtype}_cuda_{family}.cu",
+        *(str(directory / name) for name in sorted(filenames)),
     ]
+
 
 # Supported NVIDIA GPU architectures.
 SUPPORTED_ARCHS = {"8.0", "8.6", "8.7", "8.9", "9.0", "12.0"}
 
-# Compiler flags.
-CXX_FLAGS = ["-g", "-O3", "-fopenmp", "-lgomp", "-std=c++17", "-DENABLE_BF16"]
+# Let PyTorch choose the matching C++ standard for both the host and CUDA compilers.
+CXX_FLAGS = ["-g", "-O3", "-fopenmp", "-lgomp", "-DENABLE_BF16"]
 NVCC_FLAGS = [
     "-O3",
-    "-std=c++17",
     "-U__CUDA_NO_HALF_OPERATORS__",
     "-U__CUDA_NO_HALF_CONVERSIONS__",
     "--use_fast_math",
@@ -146,55 +139,111 @@ targets = {cc.split("+")[0] for cc in compute_capabilities}
 if "12.0" in targets and nvcc_cuda_version < Version("12.8"):
     raise RuntimeError("CUDA 12.8 or higher is required for compute capability 12.0.")
 
-# Bind all paths needed by this wheel. Runtime dispatch selects the GPU's kernel.
-HAS_SM90 = "9.0" in targets
-if HAS_SM90:
+
+def gencode_flags(archs: Set[str]) -> List[str]:
+    flags = []
+    for capability in sorted(archs):
+        num = "90a" if capability == "9.0" else capability.replace(".", "")
+        flags += ["-gencode", f"arch=compute_{num},code=sm_{num}"]
+        if f"{capability}+PTX" in compute_capabilities:
+            flags += ["-gencode", f"arch=compute_{num},code=compute_{num}"]
+    return flags
+
+
+# Both public Sage1 APIs use the FP16-V implementation on every GPU.
+# Sage2 dispatches Ampere to FP16-V, Hopper to WGMMA, and Ada/SM120 to FP8-V.
+groups = {"sm80": (targets, attention_sources("sm80", "f16"))}
+fp8_targets = targets - {"8.0", "8.6", "8.7", "9.0"}
+if fp8_targets:
+    groups["sm89"] = (fp8_targets, attention_sources("sm89", "f8"))
+    CXX_FLAGS += ["-DHAS_SM89"]
+    if nvcc_cuda_version >= Version("12.8"):
+        CXX_FLAGS += ["-DSAGE2PP_ENABLED"]
+if "9.0" in targets:
+    groups["sm90"] = ({"9.0"}, attention_sources("sm90", "f8"))
     CXX_FLAGS += ["-DHAS_SM90"]
-if nvcc_cuda_version >= Version("12.8") and targets.intersection({"8.9", "12.0"}):
-    CXX_FLAGS += ["-DSAGE2PP_ENABLED"]
 
-for capability in sorted(targets):
-    num = "90a" if capability == "9.0" else capability.replace(".", "")
-    NVCC_FLAGS += ["-gencode", f"arch=compute_{num},code=sm_{num}"]
-    if f"{capability}+PTX" in compute_capabilities:
-        NVCC_FLAGS += ["-gencode", f"arch=compute_{num},code=compute_{num}"]
 
-ext_modules = []
+def cuda_compile_groups():
+    # Start all PyTorch dispatchers first, then fill free jobs with templates.
+    for family, (archs, sources) in groups.items():
+        yield f"{family}_dispatch", archs, sources[:1]
+    for family, (archs, sources) in groups.items():
+        yield f"{family}_templates", archs, sources[1:]
 
-run_instantiations("csrc/qattn/instantiations_sm80")
-run_instantiations("csrc/qattn/instantiations_sm89")
-run_instantiations("csrc/qattn/instantiations_sm90")
 
-sources = [
-    "csrc/qattn/pybind.cpp",
-    "csrc/qattn/qk_int_sv_f16_cuda_sm80.cu",
-    "csrc/qattn/qk_int_sv_f8_cuda_sm89.cu",
-] + get_instantiations("csrc/qattn/instantiations_sm80") + get_instantiations("csrc/qattn/instantiations_sm89")
+@contextmanager
+def parallel_cuda_families(root: Path, use_ninja: bool):
+    """Let PyTorch write per-family rules, then run one Ninja with a shared job limit."""
+    if not use_ninja:
+        yield
+        return
 
-if HAS_SM90:
-    sources += ["csrc/qattn/qk_int_sv_f8_cuda_sm90.cu", ]
-    sources += get_instantiations("csrc/qattn/instantiations_sm90")
+    # BuildExtension normally starts Ninja immediately after writing each file.
+    # Defer only our own groups. Other extensions may be built concurrently.
+    run_ninja = cpp_extension._run_ninja_build
+    manifests = []
 
-qattn_extension = CUDAExtension(
-    name="spas_sage_attn._qattn",
-    sources=sources,
-    extra_compile_args={
-        "cxx": CXX_FLAGS,
-        "nvcc": NVCC_FLAGS,
-    },
-    extra_link_args=['-lcuda'],
-)
-ext_modules.append(qattn_extension)
+    def defer(build_directory, verbose, error_prefix):
+        directory = Path(build_directory)
+        if directory.parent == root:
+            manifests.append(f"subninja {directory.name}/build.ninja\n")
+        else:
+            run_ninja(build_directory, verbose, error_prefix)
 
-fused_extension = CUDAExtension(
-    name="spas_sage_attn._fused",
-    sources=["csrc/fused/pybind.cpp", "csrc/fused/fused.cu"],
-    extra_compile_args={
-        "cxx": CXX_FLAGS,
-        "nvcc": NVCC_FLAGS,
-    },
-)
-ext_modules.append(fused_extension)
+    cpp_extension._run_ninja_build = defer
+    try:
+        yield
+    finally:
+        cpp_extension._run_ninja_build = run_ninja
+
+    (root / "build.ninja").write_text("".join(manifests))
+    run_ninja(str(root), verbose=True, error_prefix="Error compiling SpargeAttention kernels")
+
+
+class SpargeBuildExtension(BuildExtension):
+    """Compile each CUDA family with its own targets, then link one _qattn module."""
+
+    def build_extension(self, ext):
+        if ext.name != "spas_sage_attn._qattn":
+            return super().build_extension(ext)
+
+        # Keep the original source list intact for packaging and editable installs.
+        ext = copy(ext)
+        ext.sources = [src for src in ext.sources if not src.endswith(".cu")]
+        ext.extra_objects = list(ext.extra_objects or [])
+        root = Path(self.build_temp).absolute() / "qattn"
+        with parallel_cuda_families(root, self.use_ninja):
+            for name, archs, sources in cuda_compile_groups():
+                flags = ext.extra_compile_args.copy()
+                flags["nvcc"] = flags["nvcc"] + gencode_flags(archs)
+                objects = self.compiler.compile(
+                    sources,
+                    output_dir=str(root / name),
+                    macros=ext.define_macros,
+                    include_dirs=ext.include_dirs,
+                    debug=self.debug,
+                    extra_postargs=flags,
+                    depends=ext.depends,
+                )
+                ext.extra_objects.extend(objects)
+        ext.depends = [*ext.depends, *ext.extra_objects]
+        super().build_extension(ext)
+
+
+ext_modules = [
+    CUDAExtension(
+        name="spas_sage_attn._qattn",
+        sources=["csrc/qattn/pybind.cpp"] + [src for _, sources in groups.values() for src in sources],
+        extra_compile_args={"cxx": CXX_FLAGS.copy(), "nvcc": NVCC_FLAGS.copy()},
+        extra_link_args=["-lcuda"],
+    ),
+    CUDAExtension(
+        name="spas_sage_attn._fused",
+        sources=["csrc/fused/pybind.cpp", "csrc/fused/fused.cu"],
+        extra_compile_args={"cxx": CXX_FLAGS.copy(), "nvcc": NVCC_FLAGS + gencode_flags(targets)},
+    ),
+]
 
 setup(
     name='spas_sage_attn', 
@@ -220,5 +269,5 @@ setup(
         'Operating System :: OS Independent',
     ],
     ext_modules=ext_modules,
-    cmdclass={"build_ext": BuildExtension},
+    cmdclass={"build_ext": SpargeBuildExtension},
 )
